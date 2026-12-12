@@ -67,6 +67,11 @@ function links(content) {
   if (content.includes('[[')) throw Error('Unrecognized [[ link marker.');
   return { content, found };
 }
+function hasDiaryBody(node) {
+  if (node.nodeName === '#text') return /[^\s\u200b-\u200f\u202a-\u202e\u2060-\u206f]/u.test(node.value);
+  if (attr(node, 'hidden') !== undefined) return false;
+  return node.tagName === 'img' || (node.childNodes || []).some(hasDiaryBody);
+}
 function parseDiary(html, file, id) {
   const tags = [...html.matchAll(markup)].map(([tag]) => tag);
   const full = tags.some(tag => /^<(?:html|head|body)(?:\s|>)|^<!doctype\b/i.test(tag));
@@ -84,10 +89,10 @@ function parseDiary(html, file, id) {
   }
   assertMarkup(content, file); if (references !== null) assertMarkup(references, file);
   const parsed = links(content); content = parsed.content;
-  if (!/<[a-z][^>]*>/i.test(content)) content = content.trim().split(/\r?\n[\t ]*\r?\n+/).filter(x => x.trim()).map(p => `<p>${p.split(/\r?\n/).map(x => escape(x.trim())).join('<br>')}</p>`).join('\n');
+  if (!/<[a-z][^>]*>/i.test(content)) content = content.replace(/<!--[\s\S]*?-->/g, '').trim().split(/\r?\n[\t ]*\r?\n+/).filter(x => x.trim()).map(p => `<p>${p.split(/\r?\n/).map(x => escape(x.trim())).join('<br>')}</p>`).join('\n');
   if (references !== null) { const r = links(references); references = r.content + r.found.join(''); }
   if (parsed.found.length) references = (references || '') + parsed.found.join('');
-  if (!content.trim()) throw Error(`Diary '${file}' has an empty body.`);
+  if (!hasDiaryBody(parseFragment(content))) throw Error(`Diary '${file}' has an empty body. Add visible text or an image, or rename the file as a draft.`);
   const date = diaryDate(id), year = date.getUTCFullYear(), month = date.getUTCMonth() + 1, day = date.getUTCDate();
   const iso = date.toISOString().slice(0, 10), label = `${year}년 ${month}월 ${day}일`, longLabel = `${label} ${['일','월','화','수','목','금','토'][date.getUTCDay()]}요일`;
   content = content.replace(/^\s*<p>\s*\d{2}\.\d{2}\.\d{2}\s*<\/p>/, `<p>${id.slice(0,2)}.${id.slice(2,4)}.${id.slice(4,6)}</p>`);

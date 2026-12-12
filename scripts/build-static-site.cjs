@@ -5,21 +5,24 @@ const { homeTemplate } = require('./site-html.cjs');
 const { preflight } = require('./site-preflight.cjs');
 const { changes, commit, outputPath, withBuildLock } = require('./site-output.cjs');
 const { planThumbnails } = require('./generate-thumbnails.cjs');
+const { stateFile, readState, inventoryDiff, confirmRemovals, renderState } = require('./site-state.cjs');
 function fail(message) { throw Error(message); }
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function readPhotoDescriptions(root) {
+function readPhotoDescriptions(root, state) {
   const source = outputPath(root, 'pictures.js');
   if (!fs.existsSync(source)) {
-    console.warn('[WARN] pictures.js is missing. Any previous photo descriptions can be recovered from a known-good copy before rebuilding.');
-    return new Map();
+    console.warn('[WARN] pictures.js is missing. Rebuilding photo descriptions from the last successful build inventory when available.');
+    return new Map(Object.entries(state?.descriptions || {}));
   }
   try {
     const result = new Map();
+    const sectors = new Set();
     for (const sector of readArray(read(source), 'PICTURE_SECTORS')) {
-      if (!isObject(sector) || !/^[a-zA-Z0-9-]+$/.test(sector.id) || typeof sector.id !== 'string' || result.has(sector.id)) fail('Invalid or duplicate sector ID.');
+      if (!isObject(sector) || typeof sector.id !== 'string' || !/^[a-zA-Z0-9-]+$/.test(sector.id) || sectors.has(sector.id)) fail('Invalid or duplicate sector ID.');
+      sectors.add(sector.id);
       const descriptions = Object.hasOwn(sector, 'descriptions') ? sector.descriptions : {};
-      if (!isObject(descriptions) || Object.values(descriptions).some(value => typeof value !== 'string')) fail(`${sector.id}: descriptions must map filenames to text.`);
-      result.set(sector.id, descriptions);
+      if (!isObject(descriptions) || Object.entries(descriptions).some(([name, value]) => /[/\\]/.test(name) || !imagePattern.test(name) || typeof value !== 'string')) fail(`${sector.id}: descriptions must map photo filenames to text.`);
+      for (const [name, value] of Object.entries(descriptions)) result.set(`media/${sector.id}/${name}`, value);
     }
     return result;
   } catch (error) { fail(`pictures.js: ${error.message} Restore or correct the photo description data before rebuilding.`); }
@@ -48,13 +51,47 @@ function shell(heading, body, nav) { return `<div class="social-shell">
     <footer class="diary-post">${nav}</footer>
   </section></main>
 </div>`; }
-async function build(root, check) {
+async function build(root, options, approval) {
+  const { check, allowRemovals, initialize } = options;
   const file = name => path.join(root, name), load = name => read(file(name));
-  console.log('[1/4] Checking site layout and reading sources...');
-  preflight(root);
-  const diaryEntries = dirs(file('database'));
+  const directory = name => fs.lstatSync(file(name), { throwIfNoEntry: false })?.isDirectory() ? dirs(file(name)) : [];
+  if (!approval) console.log('[1/4] Checking site layout and reading sources...');
+  const state = readState(root, initialize);
+  const diaryEntries = directory('database');
   const ids = diaryEntries.filter(e => e.isFile() && /^\d{6}\.html$/.test(e.name)).map(e => e.name.slice(0, 6)).sort().reverse();
+  const diaryPaths = ids.map(id => `database/${id}.html`);
+  const folders = directory('media').filter(e => e.isDirectory()).map(e => e.name).sort(natural);
+  const filesBySector = new Map(folders.map(id => [id, directory(`media/${id}`)
+    .filter(e => e.isFile() && imagePattern.test(e.name)).map(e => e.name).sort(natural).reverse()]));
+  const photoPaths = [...filesBySector].flatMap(([id, files]) => files.map(name => `media/${id}/${name}`));
+  const descriptions = readPhotoDescriptions(root, state);
+  const activeDescriptions = new Map(photoPaths.map(name => [name, descriptions.get(name)]));
+  const { added, removed } = inventoryDiff(state, diaryPaths, folders, photoPaths, activeDescriptions);
+  for (const [name, description] of descriptions) {
+    if (description && !activeDescriptions.has(name) && !state?.descriptions[name]) {
+      removed.push(`${name} (photo description without a matching photo)`);
+    }
+  }
+  const listing = list => list.map(name => `  - ${name}`).join('\n');
+  if (approval && approval !== listing(removed)) fail('The removal list changed during confirmation. No build outputs were applied. Review the source files and run the build again.');
+  if (!approval && (added.length || removed.length || initialize)) {
+    console.log(`[DIFF] Diaries: ${state?.diaryCount ?? 0} -> ${ids.length}; photos: ${state?.photoCount ?? 0} -> ${photoPaths.length}.`);
+    if (added.length) console.log(`Added:\n${listing(added)}`);
+    if (removed.length) console.warn(`Missing since the last successful build or no longer publishable:\n${listing(removed)}`);
+  }
+  preflight(root);
   if (!ids.length) fail('No publishable diaries found.');
+  if (!folders.length) fail('No photo sectors found.');
+  if (removed.length && !approval) {
+    const recovery = 'No build outputs or inventory were applied. Restore the listed sources from Git or a backup, then rerun the build.';
+    if (check) fail(`Source removals require approval. ${recovery} To confirm intentional removals, run npm run build in a terminal.`);
+    if (!allowRemovals) {
+      if (!process.stdin.isTTY) fail(`Source removals require approval. ${recovery} To approve reviewed removals without a terminal, run npm run build -- --allow-removals.`);
+      if (!await confirmRemovals()) fail(`Build cancelled. ${recovery}`);
+      return build(root, options, listing(removed));
+    }
+    console.log('[APPROVED] Applying the listed removals if validation passes.');
+  }
   const diaryErrors = [], diaries = new Map();
   for (const id of ids) {
     const name = `database/${id}.html`;
@@ -62,29 +99,20 @@ async function build(root, check) {
     catch (error) { diaryErrors.push(`  - ${name}: ${error.message}`); }
   }
   if (diaryErrors.length) fail(`Diary input errors. Review the published filenames or markup:\n${diaryErrors.join('\n')}`);
-  const previous = readPhotoDescriptions(root);
   const photoOrder = readPhotoOrder(root);
   const { site, graph, render } = homeTemplate(load('index.html'));
-  const entries = dirs(file('media'));
-  const folders = entries.filter(e => e.isDirectory()).map(e => e.name).sort(natural);
-  if (!folders.length) fail('No photo sectors found.');
-  const { outputs: pending, stale: thumbnails } = await planThumbnails(root, check);
-  const sectors = folders.map(id => {
-    const direct = dirs(file(`media/${id}`));
-    const files = direct.filter(e => e.isFile() && imagePattern.test(e.name)).map(e => e.name).sort(natural).reverse();
+  const { outputs: pending, stale: thumbnails, hashes } = await planThumbnails(root, check, state?.photos || {});
+  if (hashes.size !== photoPaths.length || photoPaths.some(name => !hashes.has(name))) fail('The photo list changed during the build. Run the build again.');
+  const sectors = [...filesBySector].map(([id, files]) => {
     if (photoOrder.has(id)) {
       const ranks = new Map(photoOrder.get(id).map((name, i) => [name, i]));
       for (const name of ranks.keys()) if (!files.includes(name)) console.warn(`[WARN] picture-order.json ${id}/${name}: photo is missing or its name differs. Review this entry.`);
       files.sort((a, b) => (ranks.get(a) ?? -1) - (ranks.get(b) ?? -1));
     }
-    const prior = previous.get(id) || {};
-    for (const name of Object.keys(prior)) if (!files.includes(name) && prior[name]) fail(`pictures.js ${id}/${name}: photo with a description is missing. Move or remove its description after reviewing it.`);
-    const descriptions = Object.fromEntries(Object.keys(prior).sort().filter(name => files.includes(name)).map(name => [name, prior[name]]));
+    const descriptions = Object.fromEntries([...files].sort().filter(name => activeDescriptions.get(`media/${id}/${name}`) !== undefined)
+      .map(name => [name, activeDescriptions.get(`media/${id}/${name}`)]));
     return { id, descriptions, files, thumbnails: [...files] };
   });
-  for (const [id, descriptions] of previous) if (!folders.includes(id) && Object.values(descriptions).some(Boolean)) {
-    fail(`pictures.js ${id}: sector with photo descriptions is missing. Move or remove its descriptions after reviewing them.`);
-  }
   for (const id of photoOrder.keys()) if (!folders.includes(id)) console.warn(`[WARN] picture-order.json ${id}: sector is missing. Review this entry.`);
   pending.set('database.js', `// Generated from database/ by scripts/build-static-site.cjs. Add HTML files to the folder.\nwindow.DIARY_FILES = [\n${ids.slice().reverse().map(id => `  '${id}.html',`).join('\n')}\n];\n`);
   pending.set('pictures.js', `// File lists are generated from media/sector folders. Photo descriptions are preserved.\nwindow.PICTURE_SECTORS = ${JSON.stringify(sectors, null, 2)};\n`);
@@ -128,7 +156,15 @@ async function build(root, check) {
     page(name, `사진 ${sector.id} | rexondex Archive`, `rexondex의 ${sector.id} 사진 아카이브입니다. ${sector.files.length}장의 사진을 둘러보고 원본을 열어볼 수 있습니다.`, shell('사진', content, '<a href="./">일기장으로 돌아가기</a>').replace('view feed-view','view picture-view'), `data-initial-view="picture" data-picture-sector="${sector.id}"`, entity);
     urls.push(`<url><loc>${site}${name}</loc>${sector.files.filter(f => !/\.heic$/i.test(f)).map(f => `<image:image><image:loc>${site}media/${sector.id}/${encodeURIComponent(f)}</image:loc></image:image>`).join('')}</url>`);
   });
+  for (const id of state?.sectors.slice(1) || []) {
+    const name = `pictures/${id}.html`;
+    if (!pending.has(name)) pending.set(name, null);
+  }
+  for (const name of Object.keys(state?.photos || {})) {
+    if (!hashes.has(name)) pending.set(`${name.replace(/^media\//, 'thumbnails/')}.webp`, null);
+  }
   pending.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urls.join('\n')}\n</urlset>\n`);
+  pending.set(stateFile, renderState(diaryPaths, folders, hashes, activeDescriptions));
   console.log('[3/4] Checking pages, manifests, local links and browser logic...');
   validate(root, pending);
   const runtime = spawnSync(process.execPath, [path.join(__dirname, 'test-runtime.cjs'), root], { encoding: 'utf8', timeout: 15000 });
@@ -143,20 +179,24 @@ async function build(root, check) {
   } else {
     console.log('[4/4] Saving validated outputs with rollback protection...');
     commit(changed);
-    for (const { name } of changed) console.log(`[UPDATED] ${name}${thumbnails.has(name) ? ` (${thumbnails.get(name)})` : ''}`);
+    for (const { name, content } of changed) console.log(`[${content === null ? 'REMOVED' : 'UPDATED'}] ${name}${thumbnails.has(name) ? ` (${thumbnails.get(name)})` : ''}`);
     console.log(`PASS: ${changed.length} output(s) updated. ${ids.length} diaries and ${sectors.length} galleries.`);
   }
 }
 
 async function main(args) {
-  let root = path.join(__dirname, '..'), check = false;
+  let root = path.join(__dirname, '..');
+  const options = { check: false, allowRemovals: false, initialize: false };
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--check') check = true;
+    if (args[i] === '--check') options.check = true;
+    else if (args[i] === '--allow-removals') options.allowRemovals = true;
+    else if (args[i] === '--initialize-state') options.initialize = true;
     else if (args[i] === '--site-root' && args[i + 1] && !args[i + 1].startsWith('--')) root = args[++i];
-    else fail(`Unknown or incomplete argument '${args[i]}'. Usage: node scripts/build-static-site.cjs [--check] [--site-root PATH]`);
+    else fail(`Unknown or incomplete argument '${args[i]}'. Usage: node scripts/build-static-site.cjs [--check | --allow-removals | --initialize-state] [--site-root PATH]`);
   }
+  if (Object.values(options).filter(Boolean).length > 1) fail('Use only one of --check, --allow-removals and --initialize-state.');
   const siteRoot = fs.realpathSync(root);
-  await withBuildLock(siteRoot, check, () => build(siteRoot, check));
+  await withBuildLock(siteRoot, options.check, () => build(siteRoot, options));
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => {

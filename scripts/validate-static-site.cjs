@@ -11,7 +11,7 @@ function validate(root, overlay = new Map()) {
   const listings = new Map();
   function leaf(name) {
     if (name === '.static-site-build.lock') return false;
-    if (overlay.has(name)) return true;
+    if (overlay.has(name)) return overlay.get(name) !== null;
     let current = root;
     for (const part of name.split('/')) {
       if (!part || part === '.' || part === '..') return false;
@@ -72,7 +72,8 @@ function validate(root, overlay = new Map()) {
   });
   assert(same(locations, [...expected.keys()].map(name => name === 'index.html' ? site : site + name)), 'sitemap.xml: URLs differ from the current pages.');
   if (fs.existsSync(path.join(root, 'pictures'))) for (const entry of dirs(path.join(root, 'pictures'))) {
-    if (entry.isFile() && /\.html$/i.test(entry.name)) assert(expected.has(`pictures/${entry.name}`), `Obsolete gallery: pictures/${entry.name}. Review and remove or move the old page, then rerun the build.`);
+    const name = `pictures/${entry.name}`;
+    if (entry.isFile() && /\.html$/i.test(entry.name)) assert(expected.has(name) || overlay.get(name) === null, `Obsolete gallery: ${name}. Review and remove or move the old page, then rerun the build.`);
   }
 
   const titles = new Set(), idsByPage = new Map(), linkErrors = new Set();

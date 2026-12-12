@@ -21,6 +21,7 @@ function outputPath(root, name) {
 }
 
 function isCurrent(target, content) {
+  if (content === null) return !fs.existsSync(target);
   if (!fs.existsSync(target)) return false;
   // Queued thumbnail buffers also need their modification time refreshed.
   if (Buffer.isBuffer(content)) return false;
@@ -46,13 +47,14 @@ function commit(outputs) {
     for (const { target, content } of outputs) {
       const temp = `${target}.seo-tmp-${id}`, backup = `${target}.seo-backup-${id}`;
       ensureDirectory(path.dirname(target));
-      const item = { target, temp, backup, had: fs.existsSync(target), applied: false };
+      const item = { target, temp, backup, remove: content === null, had: fs.existsSync(target), applied: false };
       transactions.push(item);
-      fs.writeFileSync(temp, content, { flag: 'wx' });
+      if (!item.remove) fs.writeFileSync(temp, content, { flag: 'wx' });
       if (item.had) fs.copyFileSync(target, backup, fs.constants.COPYFILE_EXCL);
     }
     for (const item of transactions) {
-      fs.renameSync(item.temp, item.target);
+      if (item.remove) fs.unlinkSync(item.target);
+      else fs.renameSync(item.temp, item.target);
       item.applied = true;
     }
   } catch (error) {
