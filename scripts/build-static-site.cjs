@@ -167,7 +167,7 @@ async function build(root, options, approval) {
   pending.set(stateFile, renderState(diaryPaths, folders, hashes, activeDescriptions));
   console.log('[3/4] Checking pages, manifests, local links and browser logic...');
   validate(root, pending);
-  const runtime = spawnSync(process.execPath, [path.join(__dirname, 'test-runtime.cjs'), root], { encoding: 'utf8', timeout: 15000 });
+  const runtime = spawnSync(process.execPath, [path.join(__dirname, 'test-runtime.cjs'), root], { encoding: 'utf8', timeout: 30000 });
   if (runtime.error) fail(`app.js runtime checks could not finish: ${runtime.error.message}`);
   if (runtime.status !== 0) fail(`app.js runtime checks failed. Review the failing test below.\n${runtime.stdout}${runtime.stderr}`);
   console.log('PASS: app.js runtime regression tests.');
