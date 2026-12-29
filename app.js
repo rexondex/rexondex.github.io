@@ -201,13 +201,21 @@
         initialPosts.push(this.renderFeedEntry(id, parseDiaryHtml(post.outerHTML)));
       }
       this.root.innerHTML = this.shell();
-      this.els = Object.fromEntries(['feedView', 'pictureView', 'pictureSectorNav', 'pictureGrid', 'pictureEmpty', 'pictureDialog', 'pictureDialogImage', 'pictureDialogSector', 'pictureDialogName', 'pictureDialogSize', 'pictureDialogOriginal', 'pictureDialogClose', 'feedList', 'feedMore', 'calendarView', 'profileView', 'settingsView', 'yearNav', 'monthNav', 'calendar', 'calendarTitle', 'monthMeta', 'mobileViewTitle'].map((id) => [id, document.getElementById(id)]));
+      this.toast = document.getElementById('appToast');
+      this.els = Object.fromEntries(['feedView', 'pictureView', 'pictureSectorNav', 'pictureGrid', 'pictureEmpty', 'pictureDialog', 'pictureDialogImage', 'pictureDialogSector', 'pictureDialogName', 'pictureDialogSize', 'pictureDialogOriginal', 'pictureDialogCopy', 'pictureDialogClose', 'feedList', 'feedMore', 'calendarView', 'profileView', 'settingsView', 'yearNav', 'monthNav', 'calendar', 'calendarTitle', 'monthMeta', 'mobileViewTitle'].map((id) => [id, document.getElementById(id)]));
       this.els.feedList.innerHTML = initialPosts.join('');
       this.feedCursor = initialPosts.length;
       this.els.feedMore.hidden = this.feedCursor >= this.feedIds.length;
       this.bind(); this.renderPictureSectors(); this.renderCalendar(); this.renderYears(); this.renderMonths();
       if (this.activeView === 'feed' && !initialPosts.length) this.renderNextFeedPage();
       this.showView(this.activeView);
+      this.openPictureFromHash();
+      try {
+        const copiedLinkState = sessionStorage.getItem('archive-link-copied') || '';
+        sessionStorage.removeItem('archive-link-copied');
+        const [copyResult, copiedLinkTarget] = copiedLinkState.split('|', 2);
+        if (copiedLinkTarget === location.href) this.showToast(copyResult === 'ok' ? '링크가 복사되었습니다' : '링크를 복사하지 못했습니다');
+      } catch {}
       if (this.entryId) document.getElementById('feedTitle').textContent = `${formatDate(parseDiaryId(this.entryId), false)} 일기`;
       else if (this.allEntries) document.getElementById('feedTitle').textContent = '전체 일기';
     }
@@ -250,12 +258,23 @@
       <div class="picture-dialog-panel">
         <header><div><strong id="pictureDialogSector"></strong><span id="pictureDialogName"></span></div><button type="button" id="pictureDialogClose" aria-label="사진 닫기">×</button></header>
         <div class="picture-dialog-stage"><img id="pictureDialogImage" alt=""></div>
-        <footer><span id="pictureDialogSize"></span><a id="pictureDialogOriginal" href="#" target="_blank" rel="noopener">원본 열기</a></footer>
+        <footer><span id="pictureDialogSize"></span><div class="picture-dialog-actions"><a id="pictureDialogOriginal" href="#" target="_blank" rel="noopener">원본 열기</a><button type="button" id="pictureDialogCopy">링크 복사</button></div></footer>
       </div>
-    </dialog>`;
+    </dialog>
+    <div class="app-toast" id="appToast" role="status" aria-live="polite" aria-atomic="true"></div>`;
     }
 
     bind() {
+      this.root.addEventListener('click', (event) => {
+        const link = event.target.closest('.post-permalink');
+        if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const destination = link.href;
+        this.copyText(destination).then((copied) => {
+          try { sessionStorage.setItem('archive-link-copied', `${copied ? 'ok' : 'failed'}|${destination}`); } catch {}
+          window.location.assign(destination);
+        });
+      });
       document.querySelectorAll('button[data-view]').forEach((button) => button.addEventListener('click', () => this.showView(button.dataset.view)));
       document.querySelectorAll('[data-move]').forEach((button) => button.addEventListener('click', () => this.store.moveMonth(Number(button.dataset.move))));
       document.querySelectorAll('[data-theme-id]').forEach((button) => button.addEventListener('click', () => { this.themes.apply(button.dataset.themeId); this.renderThemeState(); }));
@@ -268,7 +287,21 @@
         }
       });
       this.els.pictureDialogClose.addEventListener('click', () => this.els.pictureDialog.close());
+      this.els.pictureDialogCopy.addEventListener('click', async () => {
+        const link = `${location.origin}${location.pathname}${location.search}#picture=${encodeURIComponent(this.activePictureSector)}/${encodeURIComponent(this.els.pictureDialogName.textContent)}`;
+        try { await this.copyText(link); this.showToast('링크가 복사되었습니다'); }
+        catch { this.showToast('링크를 복사하지 못했습니다'); }
+      });
       this.els.pictureDialog.addEventListener('click', (event) => { if (event.target === this.els.pictureDialog) this.els.pictureDialog.close(); });
+      this.els.pictureDialog.addEventListener('close', () => {
+        this.clearToast();
+        document.body.append(this.toast);
+        if (location.hash.startsWith('#picture=')) history.replaceState(null, '', `${location.pathname}${location.search}`);
+      });
+      window.addEventListener('hashchange', () => { this.clearToast(); this.openPictureFromHash(); });
+      window.addEventListener('pagehide', () => { this.clearToast(); clearTimeout(this.navigationTimer); });
+      window.addEventListener('pageshow', (event) => { if (event.persisted) this.clearToast(); });
+      window.addEventListener('popstate', () => this.clearToast());
       this.els.pictureDialogImage.addEventListener('load', () => {
         const image = this.els.pictureDialogImage;
         image.hidden = false;
@@ -282,6 +315,37 @@
       });
       this.store.addEventListener('change', () => { this.renderYears(); this.renderMonths(); this.renderCalendar(); });
       this.renderNavState(); this.renderThemeState();
+    }
+
+    async copyText(text) {
+      if (navigator.clipboard?.writeText && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(text); return true; } catch {}
+      }
+      const field = document.createElement('textarea'); field.value = text; field.setAttribute('readonly', ''); field.style.cssText = 'position:fixed;opacity:0;pointer-events:none'; document.body.append(field); field.select();
+      const copied = document.execCommand('copy'); field.remove(); return copied;
+    }
+    showToast(message) {
+      if (!this.toast) return;
+      this.clearToast();
+      const inPictureDialog = this.els?.pictureDialog?.open;
+      (inPictureDialog ? this.els.pictureDialog : document.body).append(this.toast);
+      this.toast.classList.toggle('in-picture-dialog', Boolean(inPictureDialog));
+      this.toast.textContent = message;
+      this.toastFrame = requestAnimationFrame(() => this.toast.classList.add('visible'));
+      this.toastTimer = setTimeout(() => this.toast.classList.remove('visible'), 2200);
+    }
+    clearToast() {
+      clearTimeout(this.toastTimer);
+      cancelAnimationFrame(this.toastFrame);
+      this.toast?.classList.remove('visible');
+      this.toastTimer = null;
+      this.toastFrame = null;
+    }
+    openPictureFromHash() {
+      const match = location.hash.match(/^#picture=([^/]+)\/(.+)$/); if (!match || !this.els?.pictureDialog) return;
+      let sectorId, file; try { sectorId = decodeURIComponent(match[1]); file = decodeURIComponent(match[2]); } catch { return; }
+      const sector = this.pictureSectors.find((item) => item.id === sectorId); const index = sector?.files.indexOf(file) ?? -1; if (index < 0) return;
+      if (this.activePictureSector !== sectorId) { this.activePictureSector = sectorId; this.renderPictureSectors(); } this.openPicture(index, false);
     }
 
     showView(view) {
@@ -315,7 +379,7 @@
         image.replaceWith(fallback);
       }, { once: true }));
     }
-    openPicture(index) {
+    openPicture(index, updateHash = true) {
       const sector = this.pictureSectors.find((item) => item.id === this.activePictureSector);
       const file = sector?.files[index];
       if (!sector || !file) return;
@@ -329,11 +393,12 @@
       image.alt = sector.descriptions[file] || '';
       image.src = source;
       if (!this.els.pictureDialog.open) this.els.pictureDialog.showModal();
+      if (updateHash) history.replaceState(null, '', `${location.pathname}${location.search}#picture=${encodeURIComponent(sector.id)}/${encodeURIComponent(file)}`);
     }
 
     renderFeedEntry(id, entry) {
       const date = parseDiaryId(id);
-      return `<article class="diary-post" id="daily-${id}" aria-label="${escapeHtml(formatDate(date))} 일기"><header><img class="post-avatar" src="./rexondex.jpg" alt="" width="44" height="44"><div><strong>rexondex</strong><time datetime="20${id.slice(0, 2)}-${id.slice(2, 4)}-${id.slice(4, 6)}">${escapeHtml(formatDate(date))}</time></div></header>${renderReferences(entry.references)}<div class="post-content">${entry.html}</div><footer><a class="post-permalink" href="./database/${this.archive.files.get(id)}" aria-label="${id} 일기 링크">${id} · 링크</a></footer></article>`;
+      return `<article class="diary-post" id="daily-${id}" aria-label="${escapeHtml(formatDate(date))} 일기"><header><img class="post-avatar" src="./rexondex.jpg" alt="" width="44" height="44"><div><strong>rexondex</strong><time datetime="20${id.slice(0, 2)}-${id.slice(2, 4)}-${id.slice(4, 6)}">${escapeHtml(formatDate(date))}</time></div></header>${renderReferences(entry.references)}<div class="post-content">${entry.html}</div><footer><a class="post-permalink" href="./database/${this.archive.files.get(id)}" aria-label="${id} 일기 링크">${id} · 링크 복사</a></footer></article>`;
     }
 
     renderNextFeedPage() {
@@ -389,7 +454,6 @@ const mountProjectFloat = () => {
     <div class="project-float-panel" id="project-float-panel" hidden>
       <div class="project-float-heading">DISCOVER</div>
       <a class="project-float-link" href="https://web.archive.org/web/*/https://rexondex.github.io" target="_blank" rel="noopener noreferrer">Internet Archive<span class="project-float-sr"> (새 탭에서 열림)</span></a>
-      <a class="project-float-link" href="https://rexondex.github.io/portfolio" target="_blank" rel="noopener noreferrer">Portfolio<span class="project-float-sr"> (새 탭에서 열림)</span></a>
     </div>
     <button class="project-float-toggle" type="button" aria-label="둘러보기 메뉴 열기" aria-controls="project-float-panel" aria-expanded="false"><span class="project-float-toggle-icon" aria-hidden="true"></span></button>`;
   const button = root.querySelector('.project-float-toggle');
