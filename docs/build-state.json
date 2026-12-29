@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "diaryCount": 102,
+  "diaryCount": 103,
   "photoCount": 165,
   "diaries": [
     "database/260606.html",
@@ -104,7 +104,8 @@
     "database/261226.html",
     "database/261227.html",
     "database/261228.html",
-    "database/261229.html"
+    "database/261229.html",
+    "database/261230.html"
   ],
   "sectors": [
     "PIC-1",

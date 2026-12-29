@@ -102,4 +102,5 @@ window.DIARY_FILES = [
   '261227.html',
   '261228.html',
   '261229.html',
+  '261230.html',
 ];

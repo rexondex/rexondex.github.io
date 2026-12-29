@@ -18,7 +18,15 @@ function load(storageDescriptor = { value: null }) {
     insertAdjacentHTML(position, html) { this.innerHTML += html; }
   });
   const preference = { matches: false, addEventListener(name, listener) { this.listener = listener; } };
-  const window = { matchMedia: () => preference, scrollTo() {} };
+  const location = { href: 'https://rexondex.github.io/', origin: 'https://rexondex.github.io', pathname: '/', search: '', hash: '' };
+  const values = new Map();
+  const sessionStorage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { values.set(key, String(value)); },
+    removeItem(key) { values.delete(key); }
+  };
+  const history = { replaceState(_state, _title, url) { Object.assign(location, new URL(url, location.href)); } };
+  const window = { matchMedia: () => preference, scrollTo() {}, location, history, sessionStorage };
   Object.defineProperty(window, 'localStorage', storageDescriptor);
   const document = {
     body: { dataset: {} }, documentElement: { dataset: {} },
@@ -32,7 +40,9 @@ function load(storageDescriptor = { value: null }) {
       return { querySelector: () => match ? { innerHTML: match[1] } : null, querySelectorAll: () => [] };
     }
   }
-  const context = vm.createContext({ window, document, DOMParser, URL, EventTarget, console: { warn() {} } });
+  const context = vm.createContext({ window, document, DOMParser, URL, EventTarget, location, history, sessionStorage,
+    navigator: {}, requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
+    console: { warn() {} } });
   vm.runInContext(testSource, context, { filename: 'app.js', timeout: 2000 });
   return { ...context.testClasses, context, window, document, preference, elements };
 }
